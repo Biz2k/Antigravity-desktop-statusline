@@ -1210,6 +1210,72 @@ function ensureLoaderAttached(opts = {}) {
   }
 }
 
+function startLoaderWatchers(opts = {}) {
+  const watchers = [];
+  let timer = null;
+  let healing = false;
+  const debounceMs = Number.isFinite(opts.debounceMs) ? opts.debounceMs : 3000;
+  const onHeal = typeof opts.onHeal === 'function' ? opts.onHeal : () => ensureLoaderAttached();
+
+  const scheduleHeal = () => {
+    if (healing) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      if (healing) return;
+      healing = true;
+      try {
+        onHeal();
+      } catch {}
+      finally {
+        healing = false;
+      }
+    }, debounceMs);
+    if (typeof timer.unref === 'function') timer.unref();
+  };
+
+  const watchDir = (dirPath, matchFn) => {
+    if (!dirPath || !fs.existsSync(dirPath)) return;
+    try {
+      const w = fs.watch(dirPath, { persistent: false }, (_eventType, filename) => {
+        if (!filename || matchFn(String(filename))) {
+          scheduleHeal();
+        }
+      });
+      w.on('error', () => {
+        try { w.close(); } catch {}
+      });
+      if (typeof w.unref === 'function') w.unref();
+      watchers.push(w);
+    } catch {}
+  };
+
+  const fv2Dir = opts.featuresV2Dir !== undefined ? opts.featuresV2Dir : FEATURES_V2_DIR;
+  watchDir(fv2Dir, (f) => {
+    const base = path.basename(f).toLowerCase();
+    return base === 'localization_injected.js' || base === 'app.asar.patched';
+  });
+
+  const asarPath = opts.asarPath !== undefined ? opts.asarPath : asarPatcher.findAntigravityAsar();
+  if (asarPath) {
+    const asarBase = path.basename(asarPath).toLowerCase();
+    watchDir(path.dirname(asarPath), (f) => path.basename(f).toLowerCase() === asarBase);
+  }
+
+  return {
+    close() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      for (const w of watchers) {
+        try { w.close(); } catch {}
+      }
+      watchers.length = 0;
+    },
+  };
+}
+
 function compareSemver(a, b) {
   const parse = (v) =>
     String(v || '')
@@ -1741,7 +1807,13 @@ function startHttpServer(port = PORT, host = HOST) {
   server.listen(port, host, () => {
     log(`Statusline HTTP server listening on http://${host}:${port}`);
     ensureLoaderAttached();
-    setInterval(ensureLoaderAttached, 60_000).unref();
+    const loaderInterval = setInterval(ensureLoaderAttached, 60_000);
+    if (typeof loaderInterval.unref === 'function') loaderInterval.unref();
+    const loaderWatchers = startLoaderWatchers();
+    server.on('close', () => {
+      clearInterval(loaderInterval);
+      loaderWatchers.close();
+    });
     // Auto-sync official quotas directly from AntiGravity's local daemon (hub_*.json)
     const runDaemonSync = (force) => {
       syncQuotasFromLocalDaemon({ force })
@@ -1941,6 +2013,7 @@ export {
   parseDaemonPlan,
   syncQuotasFromLocalDaemon,
   ensureLoaderAttached,
+  startLoaderWatchers,
   compareSemver,
   getUpdateInfo,
   checkGitHubUpdate,

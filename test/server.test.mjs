@@ -30,6 +30,7 @@ import {
   parseDaemonPlan,
   syncQuotasFromLocalDaemon,
   ensureLoaderAttached,
+  startLoaderWatchers,
   compareSemver,
   checkGitHubUpdate,
   applyGitHubUpdate,
@@ -851,6 +852,31 @@ test('checkGitHubUpdate and applyGitHubUpdate verify and atomically install rele
     assert.equal(fs.readFileSync(configPath, 'utf8'), '{"lang":"ru","autoUpdate":true}\n');
   } finally {
     await new Promise((resolve) => mockServer.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('startLoaderWatchers triggers debounced self-heal when localization_injected.js changes', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sl-watch-'));
+  const bundle = path.join(tmpDir, 'localization_injected.js');
+  fs.writeFileSync(bundle, '// initial\n', 'utf8');
+
+  let healCount = 0;
+  const watcher = startLoaderWatchers({
+    featuresV2Dir: tmpDir,
+    asarPath: '',
+    debounceMs: 80,
+    onHeal: () => {
+      healCount++;
+    },
+  });
+
+  try {
+    fs.writeFileSync(bundle, '// updated by features-v2\n', 'utf8');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(healCount >= 1, 'expected watcher to trigger onHeal');
+  } finally {
+    watcher.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
