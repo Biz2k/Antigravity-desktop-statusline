@@ -969,7 +969,26 @@ function parseDaemonQuotaSummary(raw) {
 function parseDaemonPlan(raw) {
   const us = raw && raw.userStatus;
   if (!us || typeof us !== 'object') return null;
+
+  // Prefer userStatus.userTier (e.g. "Google AI Ultra" / "g1-ultra-tier", "Google AI Pro" / "g1-pro-tier",
+  // "Standard" / "free-tier") because legacy planStatus.planInfo.planName is hardcoded to "Pro" even on Ultra/Free!
+  const tierId = (us.userTier && typeof us.userTier.id === 'string' ? us.userTier.id : '').trim().toLowerCase();
   const tierName = (us.userTier && typeof us.userTier.name === 'string' ? us.userTier.name : '').trim();
+  if (tierName || tierId) {
+    let short = tierName.replace(/^google\s+(?:one\s+)?ai\s+/i, '').trim();
+    if (!short) {
+      if (tierId.includes('ultra')) short = 'Ultra';
+      else if (tierId.includes('pro')) short = 'Pro';
+      else if (tierId.includes('free') || tierId.includes('standard')) short = 'Free';
+      else short = tierId;
+    }
+    if (/^standard$/i.test(short) || tierId.includes('free')) {
+      short = 'Free';
+    }
+    const label = tierName || short;
+    return { short: short.slice(0, 20), label: label.slice(0, 60) };
+  }
+
   const planName = (
     us.planStatus &&
     us.planStatus.planInfo &&
@@ -977,16 +996,12 @@ function parseDaemonPlan(raw) {
       ? us.planStatus.planInfo.planName
       : ''
   ).trim();
-  const label = tierName || planName;
-  if (!label) return null;
-  const short = planName || label.replace(/^google\s+ai\s+/i, '').trim() || label;
-  return { short: short.slice(0, 20), label: label.slice(0, 60) };
+  if (!planName) return null;
+  return { short: planName.slice(0, 20), label: planName.slice(0, 60) };
 }
 
 let lastDaemonSyncAttempt = 0;
 let lastDaemonQuotaFp = '';
-let lastPlanFetchAt = 0;
-let lastPlanHubPid = 0;
 let daemonSyncInFlight = null;
 
 async function syncQuotasFromLocalDaemon({ force = false, daemonDir = DAEMON_DIR, persist = true } = {}) {
@@ -1007,18 +1022,11 @@ async function syncQuotasFromLocalDaemon({ force = false, daemonDir = DAEMON_DIR
       const parsed = parseDaemonQuotaSummary(resp);
       if (!parsed) continue;
 
-      let plan = null;
-      const shouldFetchPlan = !persist || force || hub.pid !== lastPlanHubPid || Date.now() - lastPlanFetchAt > 5 * 60_000;
-      if (shouldFetchPlan) {
-        const statusResp = await callDaemonRpc(hub, 'GetUserStatus', {
-          metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' },
-        });
-        plan = parseDaemonPlan(statusResp);
-        if (persist && plan) {
-          lastPlanFetchAt = Date.now();
-          lastPlanHubPid = hub.pid;
-        }
-      }
+      const statusResp = await callDaemonRpc(hub, 'GetUserStatus', {
+        metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' },
+      });
+      const hasStatusObj = !!(statusResp && statusResp.userStatus && typeof statusResp.userStatus === 'object');
+      const plan = parseDaemonPlan(statusResp);
 
       const officialQuotas = {
         fiveHour: parsed.fiveHour,
@@ -1036,7 +1044,7 @@ async function syncQuotasFromLocalDaemon({ force = false, daemonDir = DAEMON_DIR
           capturedAt: officialQuotas.capturedAt,
           source: 'ide-daemon',
         };
-        const nextPlan = plan || prevState.plan || null;
+        const nextPlan = hasStatusObj ? plan : (plan || prevState.plan || null);
         saveState({ ...prevState, officialQuotas: merged, plan: nextPlan });
         const fp = JSON.stringify({
           f: merged.fiveHour && [merged.fiveHour.percent, merged.fiveHour.resetsAt],
@@ -1064,9 +1072,11 @@ async function syncQuotasFromLocalDaemon({ force = false, daemonDir = DAEMON_DIR
   return daemonSyncInFlight;
 }
 
-// Self-healing loader guard: keeps our loader attached inside both
-// antigravity-features-v2/localization_injected.js and AntiGravity's app.asar
-// even after AntiGravity Desktop or antigravity-features-v2 auto-updates.
+// Self-healing loader guard:
+// - When antigravity-features-v2 is installed, ONLY keep our loader attached in localization_injected.js
+//   (features-v2 hot-reloads it over 127.0.0.1:39228/localization.js; NEVER invoke auto_patcher.cjs or
+//   touch app.asar at runtime to avoid concurrent tempDir/asar write collisions!).
+// - When antigravity-features-v2 is NOT installed at all, self-heal app.asar directly via asar-patcher.cjs.
 let lastCheckedAsarSig = '';
 let lastCheckedBundleSig = '';
 let lastAsarHealFailedAt = 0;
@@ -1093,33 +1103,27 @@ function ensureLoaderAttached(opts = {}) {
 
     const fv2Dir = opts.featuresV2Dir !== undefined ? opts.featuresV2Dir : FEATURES_V2_DIR;
     const fv2Bundle = opts.featuresV2Bundle !== undefined ? opts.featuresV2Bundle : FEATURES_V2_BUNDLE;
-    const hasFv2 = !!(fv2Bundle && fs.existsSync(fv2Bundle));
+    const hasFv2Dir = !!(fv2Dir && fs.existsSync(fv2Dir));
+    const hasFv2Bundle = !!(fv2Bundle && fs.existsSync(fv2Bundle));
     const asarPath = opts.asarPath !== undefined ? opts.asarPath : asarPatcher.findAntigravityAsar();
     const force = !!opts.force;
 
-    let bundleSig = '';
-    if (hasFv2) {
+    // Mode 1: antigravity-features-v2 present -> ONLY maintain localization_injected.js on disk.
+    // Never touch app.asar or spawn auto_patcher.cjs (zero collision risk; features-v2 hot-reloads via HTTP).
+    if (hasFv2Dir || hasFv2Bundle) {
+      if (!hasFv2Bundle) return { action: 'waiting_fv2_bundle', reattachedBundle: false, healedAsar: false };
+
+      let bundleSig = '';
       try {
         const st = fs.statSync(fv2Bundle);
         bundleSig = `${st.mtimeMs}:${st.size}`;
       } catch {}
-    }
 
-    let asarSig = '';
-    if (asarPath && fs.existsSync(asarPath)) {
-      try {
-        const st = fs.statSync(asarPath);
-        asarSig = `${st.mtimeMs}:${st.size}`;
-      } catch {}
-    }
+      if (!force && !opts.featuresV2Bundle && bundleSig && bundleSig === lastCheckedBundleSig) {
+        return { action: 'unchanged', reattachedBundle: false, healedAsar: false };
+      }
 
-    // Fast path: nothing changed since last verified healthy check
-    if (!force && !opts.asarPath && !opts.featuresV2Bundle && asarSig === lastCheckedAsarSig && bundleSig === lastCheckedBundleSig) {
-      return { action: 'unchanged' };
-    }
-
-    let reattachedBundle = false;
-    if (hasFv2) {
+      let reattachedBundle = false;
       const current = fs.readFileSync(fv2Bundle, 'utf8');
       if (!current.includes('ANTIGRAVITY_STATUSLINE_LOADER_V1')) {
         const loaderSnippet = fs.readFileSync(loaderFile, 'utf8').trim();
@@ -1136,8 +1140,34 @@ function ensureLoaderAttached(opts = {}) {
 
         writeFileAtomic(fv2Bundle, patched);
         reattachedBundle = true;
-        log('Re-attached ANTIGRAVITY_STATUSLINE_LOADER_V1 into localization_injected.js');
+        log('Re-attached ANTIGRAVITY_STATUSLINE_LOADER_V1 into localization_injected.js (HTTP hot-reload ready)');
       }
+
+      if (!opts.featuresV2Bundle) {
+        try {
+          const st = fs.statSync(fv2Bundle);
+          lastCheckedBundleSig = `${st.mtimeMs}:${st.size}`;
+        } catch {}
+      }
+
+      return {
+        action: reattachedBundle ? 'reattached_bundle' : 'ok',
+        reattachedBundle,
+        healedAsar: false,
+      };
+    }
+
+    // Mode 2: Pure standalone (no antigravity-features-v2 installed) -> heal app.asar via streaming asar-patcher.cjs
+    let asarSig = '';
+    if (asarPath && fs.existsSync(asarPath)) {
+      try {
+        const st = fs.statSync(asarPath);
+        asarSig = `${st.mtimeMs}:${st.size}`;
+      } catch {}
+    }
+
+    if (!force && !opts.asarPath && asarSig && asarSig === lastCheckedAsarSig) {
+      return { action: 'unchanged', reattachedBundle: false, healedAsar: false };
     }
 
     let healedAsar = false;
@@ -1145,34 +1175,14 @@ function ensureLoaderAttached(opts = {}) {
       if (!asarHasStatuslineLoader(asarPath)) {
         const now = Date.now();
         if (!force && lastAsarHealFailedAt && now - lastAsarHealFailedAt < 5 * 60_000 && asarSig === lastCheckedAsarSig) {
-          return { action: 'cooldown', reattachedBundle };
+          return { action: 'cooldown', reattachedBundle: false, healedAsar: false };
         }
-
         try {
-          if (hasFv2) {
-            const autoPatcher = path.join(fv2Dir, 'auto_patcher.cjs');
-            if (typeof opts.runAutoPatcher === 'function') {
-              opts.runAutoPatcher(autoPatcher, fv2Dir);
-            } else if (fs.existsSync(autoPatcher)) {
-              execSync(`"${process.execPath}" "${autoPatcher}" --once`, {
-                cwd: fv2Dir,
-                stdio: 'ignore',
-                windowsHide: true,
-                timeout: 30_000,
-              });
-            }
-          }
-
-          if (asarHasStatuslineLoader(asarPath)) {
-            healedAsar = true;
-            log('Self-healed app.asar via antigravity-features-v2 auto_patcher.cjs');
-          } else {
-            const patchFn = opts.patchAsarFn || asarPatcher.patchAsar;
-            patchFn(asarPath);
-            healedAsar = true;
-            log(`Self-healed app.asar directly (standalone hook): ${asarPath}`);
-          }
+          const patchFn = opts.patchAsarFn || asarPatcher.patchAsar;
+          patchFn(asarPath);
+          healedAsar = true;
           lastAsarHealFailedAt = 0;
+          log(`Self-healed app.asar directly (standalone hook): ${asarPath}`);
         } catch (err) {
           lastAsarHealFailedAt = Date.now();
           log(`Self-heal app.asar failed: ${err.message}`);
@@ -1180,28 +1190,16 @@ function ensureLoaderAttached(opts = {}) {
       }
     }
 
-    if (!opts.asarPath && !opts.featuresV2Bundle) {
-      if (hasFv2) {
-        try {
-          const st = fs.statSync(fv2Bundle);
-          lastCheckedBundleSig = `${st.mtimeMs}:${st.size}`;
-        } catch {}
-      } else {
-        lastCheckedBundleSig = '';
-      }
-      if (asarPath && fs.existsSync(asarPath)) {
-        try {
-          const st = fs.statSync(asarPath);
-          lastCheckedAsarSig = `${st.mtimeMs}:${st.size}`;
-        } catch {}
-      } else {
-        lastCheckedAsarSig = '';
-      }
+    if (!opts.asarPath && asarPath && fs.existsSync(asarPath)) {
+      try {
+        const st = fs.statSync(asarPath);
+        lastCheckedAsarSig = `${st.mtimeMs}:${st.size}`;
+      } catch {}
     }
 
     return {
-      action: healedAsar ? 'healed_asar' : (reattachedBundle ? 'reattached_bundle' : 'ok'),
-      reattachedBundle,
+      action: healedAsar ? 'healed_asar' : 'ok',
+      reattachedBundle: false,
       healedAsar,
     };
   } catch (err) {
@@ -1214,7 +1212,9 @@ function startLoaderWatchers(opts = {}) {
   const watchers = [];
   let timer = null;
   let healing = false;
-  const debounceMs = Number.isFinite(opts.debounceMs) ? opts.debounceMs : 3000;
+  const fv2Dir = opts.featuresV2Dir !== undefined ? opts.featuresV2Dir : FEATURES_V2_DIR;
+  const hasFv2Dir = !!(fv2Dir && fs.existsSync(fv2Dir));
+  const debounceMs = Number.isFinite(opts.debounceMs) ? opts.debounceMs : (hasFv2Dir ? 1500 : 3000);
   const onHeal = typeof opts.onHeal === 'function' ? opts.onHeal : () => ensureLoaderAttached();
 
   const scheduleHeal = () => {
@@ -1250,16 +1250,15 @@ function startLoaderWatchers(opts = {}) {
     } catch {}
   };
 
-  const fv2Dir = opts.featuresV2Dir !== undefined ? opts.featuresV2Dir : FEATURES_V2_DIR;
-  watchDir(fv2Dir, (f) => {
-    const base = path.basename(f).toLowerCase();
-    return base === 'localization_injected.js' || base === 'app.asar.patched';
-  });
-
-  const asarPath = opts.asarPath !== undefined ? opts.asarPath : asarPatcher.findAntigravityAsar();
-  if (asarPath) {
-    const asarBase = path.basename(asarPath).toLowerCase();
-    watchDir(path.dirname(asarPath), (f) => path.basename(f).toLowerCase() === asarBase);
+  if (hasFv2Dir) {
+    // Watch ONLY localization_injected.js; never watch or touch app.asar when features-v2 is present
+    watchDir(fv2Dir, (f) => path.basename(f).toLowerCase() === 'localization_injected.js');
+  } else {
+    const asarPath = opts.asarPath !== undefined ? opts.asarPath : asarPatcher.findAntigravityAsar();
+    if (asarPath) {
+      const asarBase = path.basename(asarPath).toLowerCase();
+      watchDir(path.dirname(asarPath), (f) => path.basename(f).toLowerCase() === asarBase);
+    }
   }
 
   return {

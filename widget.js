@@ -551,6 +551,16 @@
       border-color: rgba(78, 142, 247, 0.35);
       font-weight: 600;
     }
+    .agy-sl-plan-badge.is-ultra {
+      background: rgba(192, 132, 252, 0.15);
+      color: #c084fc;
+      border-color: rgba(192, 132, 252, 0.42);
+    }
+    .agy-sl-plan-badge.is-free {
+      background: rgba(128, 128, 128, 0.14);
+      color: var(--muted-foreground, #9aa0a6);
+      border-color: rgba(128, 128, 128, 0.3);
+    }
     .agy-sl-compact-btn {
       display: inline-flex;
       align-items: center;
@@ -1746,7 +1756,9 @@
       metaParts.push(`<span class="agy-sl-badge" title="${escapeHtml(ctx.modelLabel || ctx.model || '')}">${escapeHtml(ctx.modelShort)}</span>`);
     }
     if (showPlanBadge && data.plan && data.plan.short) {
-      metaParts.push(`<span class="agy-sl-badge agy-sl-plan-badge" title="${escapeHtml(data.plan.label || data.plan.short)}">${escapeHtml(data.plan.short)}</span>`);
+      const pLower = String(data.plan.short).toLowerCase();
+      const planTierCls = pLower.includes('ultra') ? ' is-ultra' : (pLower === 'free' ? ' is-free' : '');
+      metaParts.push(`<span class="agy-sl-badge agy-sl-plan-badge${planTierCls}" title="${escapeHtml(data.plan.label || data.plan.short)}">${escapeHtml(data.plan.short)}</span>`);
     }
     const activeSubs = data.subagents && data.subagents.activeCount > 0 ? data.subagents.activeCount : 0;
     if (activeSubs > 0) {

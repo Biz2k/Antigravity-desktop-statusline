@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { execSync } = require('child_process');
-const { findAntigravityAsar, patchAsar } = require('./asar-patcher.cjs');
+const { findAntigravityAsar, patchAsar, readFileFromAsar, PRELOAD_REL_PATH } = require('./asar-patcher.cjs');
 
 const home = os.homedir();
 const installDir = __dirname;
@@ -51,25 +51,43 @@ if (!forceStandalone && fs.existsSync(fv2Bundle)) {
   if (!current.includes('ANTIGRAVITY_STATUSLINE_LOADER_V1')) {
     const eol = current.includes('\r\n') ? '\r\n' : '\n';
     const patched = current.trimEnd() + eol + eol + loaderSnippet.replace(/\r?\n/g, eol) + eol;
-    const tmp = path.join(os.tmpdir(), `agy-sl-check-${process.pid}.js`);
-    fs.writeFileSync(tmp, patched, 'utf8');
+    const tmpPid = `${process.pid}.${Date.now()}`;
+    const tmpBundle = path.join(fv2Dir, `.localization_injected.js.${tmpPid}.tmp`);
+    fs.writeFileSync(tmpBundle, patched, 'utf8');
     try {
-      execSync(`"${process.execPath}" --check "${tmp}"`, { stdio: 'ignore', windowsHide: true });
-    } finally {
-      try { fs.unlinkSync(tmp); } catch {}
+      execSync(`"${process.execPath}" --check "${tmpBundle}"`, { stdio: 'ignore', windowsHide: true });
+      fs.renameSync(tmpBundle, fv2Bundle);
+    } catch (err) {
+      try { fs.unlinkSync(tmpBundle); } catch {}
+      throw err;
     }
-    fs.writeFileSync(fv2Bundle, patched, 'utf8');
     console.log('[OK] Attached statusline loader to antigravity-features-v2/localization_injected.js');
   } else {
     console.log('[OK] Statusline loader already attached in antigravity-features-v2');
   }
 
-  const autoPatcher = path.join(fv2Dir, 'auto_patcher.cjs');
-  if (fs.existsSync(autoPatcher)) {
+  // Only invoke auto_patcher.cjs if app.asar does NOT yet have antigravity-features-v2 injected at all.
+  // When features-v2 is already active in app.asar, it hot-reloads localization_injected.js over 127.0.0.1:39228
+  // automatically, avoiding any concurrent tempDir/app.asar write race!
+  const asarPath = findAntigravityAsar();
+  let fv2AlreadyInAsar = false;
+  if (asarPath && fs.existsSync(asarPath)) {
     try {
-      execSync(`"${process.execPath}" "${autoPatcher}" --once`, { cwd: fv2Dir, stdio: 'inherit', windowsHide: true });
-    } catch (err) {
-      console.warn('[WARN] auto_patcher.cjs notice:', err.message);
+      const preloadStr = readFileFromAsar(asarPath, PRELOAD_REL_PATH).toString('utf8');
+      fv2AlreadyInAsar = preloadStr.includes('ANTIGRAVITY_LOC_SUPERSEDED');
+    } catch {}
+  }
+
+  if (fv2AlreadyInAsar) {
+    console.log('[OK] antigravity-features-v2 already active in app.asar (live HTTP hot-reload will pick up statusline automatically)');
+  } else {
+    const autoPatcher = path.join(fv2Dir, 'auto_patcher.cjs');
+    if (fs.existsSync(autoPatcher)) {
+      try {
+        execSync(`"${process.execPath}" "${autoPatcher}" --once`, { cwd: fv2Dir, stdio: 'inherit', windowsHide: true });
+      } catch (err) {
+        console.warn('[WARN] auto_patcher.cjs notice:', err.message);
+      }
     }
   }
 } else {

@@ -622,24 +622,37 @@ test('parseDaemonQuotaSummary extracts Gemini 5h and weekly buckets accurately',
   assert.equal(parseDaemonQuotaSummary({ response: { groups: [] } }), null);
 });
 
-test('parseDaemonPlan extracts short plan name and label without email', () => {
+test('parseDaemonPlan extracts short plan name and label without email and prefers userTier over hardcoded planName', () => {
   assert.deepEqual(
     parseDaemonPlan({
       userStatus: {
         email: 'secret@example.com',
-        userTier: { name: 'Google AI Pro' },
+        userTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
         planStatus: { planInfo: { planName: 'Pro' } },
       },
     }),
     { short: 'Pro', label: 'Google AI Pro' }
   );
+  // Real Ultra payload has planInfo.planName === "Pro" — userTier MUST win!
   assert.deepEqual(
     parseDaemonPlan({
       userStatus: {
-        userTier: { name: 'Google AI Ultra' },
+        email: 'ultra@example.com',
+        userTier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' },
+        planStatus: { planInfo: { planName: 'Pro', teamsTier: 'TEAMS_TIER_PRO' } },
       },
     }),
     { short: 'Ultra', label: 'Google AI Ultra' }
+  );
+  // Real Free/Standard payload also has planInfo.planName === "Pro" — userTier MUST map to Free!
+  assert.deepEqual(
+    parseDaemonPlan({
+      userStatus: {
+        userTier: { id: 'free-tier', name: 'Standard' },
+        planStatus: { planInfo: { planName: 'Pro' } },
+      },
+    }),
+    { short: 'Free', label: 'Standard' }
   );
   assert.equal(parseDaemonPlan({ userStatus: {} }), null);
   assert.equal(parseDaemonPlan(null), null);
@@ -752,14 +765,15 @@ test('ensureLoaderAttached self-heals app.asar after updates (standalone and fea
     assert.equal(res2.action, 'ok');
     assert.equal(res2.healedAsar, false);
 
-    // 2. features-v2 mode: clean app.asar + clean localization_injected.js -> re-attaches bundle AND heals app.asar
+    // 2. features-v2 mode: re-attaches localization_injected.js ONLY and NEVER touches app.asar!
     fs.mkdirSync(fv2Dir, { recursive: true });
     fs.writeFileSync(fv2Bundle, 'console.log("fresh fv2");\n', 'utf8');
     asarPatcher.buildSyntheticAsar(
-      { 'dist/preload.js': 'console.log("fv2 patched without statusline");\n' },
+      { 'dist/preload.js': 'console.log("fv2 owned app.asar");\n' },
       asarPath
     );
-    let autoPatcherCalled = false;
+    const asarBeforeBytes = fs.readFileSync(asarPath);
+    let patchAsarCalled = false;
     const res3 = ensureLoaderAttached({
       asarPath,
       featuresV2Dir: fv2Dir,
@@ -767,18 +781,17 @@ test('ensureLoaderAttached self-heals app.asar after updates (standalone and fea
       loaderFile,
       lockFile,
       force: true,
-      runAutoPatcher: () => {
-        autoPatcherCalled = true;
-        // Simulate auto_patcher.cjs packing localization_injected.js into app.asar
-        const injected = fs.readFileSync(fv2Bundle, 'utf8');
-        asarPatcher.buildSyntheticAsar({ 'dist/preload.js': injected }, asarPath);
+      patchAsarFn: () => {
+        patchAsarCalled = true;
       },
     });
-    assert.equal(autoPatcherCalled, true);
+    assert.equal(patchAsarCalled, false);
+    assert.equal(res3.action, 'reattached_bundle');
     assert.equal(res3.reattachedBundle, true);
-    assert.equal(res3.healedAsar, true);
+    assert.equal(res3.healedAsar, false);
     assert.ok(fs.readFileSync(fv2Bundle, 'utf8').includes('ANTIGRAVITY_STATUSLINE_LOADER_V1'));
-    assert.ok(asarPatcher.readFileFromAsar(asarPath, 'dist/preload.js').toString('utf8').includes('ANTIGRAVITY_STATUSLINE_LOADER_V1'));
+    // app.asar must remain 100% byte-for-byte untouched when features-v2 is present!
+    assert.equal(Buffer.compare(fs.readFileSync(asarPath), asarBeforeBytes), 0);
 
     // 3. Respects uninstalling.lock
     fs.writeFileSync(lockFile, '1', 'utf8');
