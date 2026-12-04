@@ -2,7 +2,7 @@
 
 🌐 [🇬🇧 English](README.md) | **🇩🇪 Deutsch** | [🇫🇷 Français](README.fr.md) | [🇨🇳 中文](README.zh.md) | [🇷🇺 Русский](README.ru.md) | [🇺🇦 Українська](README.ua.md)
 
-[![Version](https://img.shields.io/badge/version-v1.5.2-2f7de1.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline/releases/tag/v1.5.2)
+[![Version](https://img.shields.io/badge/version-v1.5.3-2f7de1.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline/releases/tag/v1.5.3)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline)
 [![Target](https://img.shields.io/badge/Google%20AntiGravity-2.0%2B-orange.svg)](https://antigravity.google)
@@ -18,7 +18,7 @@
 
 1. **Live-Kontextfenster-Anzeige (`Kontext`)**
    - Liest das lokale Transkript des aktiven Gesprächs (`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`) in Echtzeit mit inkrementellem `mtime` + `size` Caching.
-   - Zeigt die exakt verbrauchten Tokens im Verhältnis zum Kontextfenster des Modells (`512K` für Gemini 4 Neon, `1M` für Gemini 4 Carbon / Argon / Hydrogen / Gemini 3.x / Claude 5.5, `200K` für Claude 4.6, `128K` für GPT-OSS).
+   - Zeigt die exakt verbrauchten Tokens im Verhältnis zum effektiven Kontextfenster in AntiGravity (`512K` für Gemini 4 / Gemini 3.x, `200K` für Claude, `128K` für GPT-OSS, mit automatischer Hochstufung bei Überschreitung).
    - Zeigt den automatischen **Komprimierungszähler** (mit sofortigem Zurücksetzen bei `CHECKPOINT`), einen stets sichtbaren klickbaren **`/compact`-Button** (löst AntiGravitys `/compact`-Befehl direkt aus oder kopiert ihn sicher, falls ein Entwurf im Eingabefeld steht), die **Prompt-Cache-Trefferquote** (`Cache 99%`), ein optionales **Modell-Badge** (standardmäßig ausgeblendet), das **Abo-Badge** (`Pro` / `Ultra` / `Free`, ohne E-Mail zu lesen oder zu speichern) sowie aktive **parallele/Subagent-Sitzungen** (`+N`).
    - Jedes Element in beiden Zeilen lässt sich in den Einstellungen einzeln ein- oder ausblenden.
 

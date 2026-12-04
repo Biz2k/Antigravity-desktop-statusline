@@ -2,7 +2,7 @@
 
 🌐 [🇬🇧 English](README.md) | [🇩🇪 Deutsch](README.de.md) | [🇫🇷 Français](README.fr.md) | [🇨🇳 中文](README.zh.md) | [🇷🇺 Русский](README.ru.md) | **🇺🇦 Українська**
 
-[![Version](https://img.shields.io/badge/version-v1.5.2-2f7de1.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline/releases/tag/v1.5.2)
+[![Version](https://img.shields.io/badge/version-v1.5.3-2f7de1.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline/releases/tag/v1.5.3)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline)
 [![Target](https://img.shields.io/badge/Google%20AntiGravity-2.0%2B-orange.svg)](https://antigravity.google)
@@ -18,7 +18,7 @@
 
 1. **Індикатор контекстного вікна в реальному часі (`Контекст`)**
    - Читає локальний транскрипт активного діалогу (`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`) із кешуванням за `mtime` + `size`.
-   - Показує точну кількість використаних токенів і розмір вікна активної моделі (`512k` для Gemini 4 Neon, `1M` для Gemini 4 Carbon / Argon / Hydrogen / Gemini 3.x / Claude 5.5, `200k` для Claude 4.6, `128k` для GPT-OSS).
+   - Показує точну кількість використаних токенів і ефективну стелю вікна моделі в AntiGravity (`512k` для всієї лінійки Gemini 4 / Gemini 3.x, `200k` для Claude, `128k` для GPT-OSS, з автопідвищенням у разі перевищення).
    - Відображає лічильник **стиснень контексту** (з миттєвим скиданням смужки за подією `CHECKPOINT`), клікабельну кнопку **`/compact`** (одразу запускає команду `/compact` у чаті або безпечно копіює її, якщо в полі є чернетка), **відсоток влучань у кеш** (`кеш 99%`), опціональний **бейдж моделі** (прихований за замовчуванням), **бейдж підписки** (`Pro` / `Ultra` / `Free`, без читання і збереження email) та індикатор активних **субагентів** (`+N`).
    - Будь-який елемент в обох рядках можна індивідуально показати або приховати в налаштуваннях.
 

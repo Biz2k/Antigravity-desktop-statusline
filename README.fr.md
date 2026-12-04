@@ -2,7 +2,7 @@
 
 🌐 [🇬🇧 English](README.md) | [🇩🇪 Deutsch](README.de.md) | **🇫🇷 Français** | [🇨🇳 中文](README.zh.md) | [🇷🇺 Русский](README.ru.md) | [🇺🇦 Українська](README.ua.md)
 
-[![Version](https://img.shields.io/badge/version-v1.5.2-2f7de1.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline/releases/tag/v1.5.2)
+[![Version](https://img.shields.io/badge/version-v1.5.3-2f7de1.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline/releases/tag/v1.5.3)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline)
 [![Target](https://img.shields.io/badge/Google%20AntiGravity-2.0%2B-orange.svg)](https://antigravity.google)
@@ -18,7 +18,7 @@
 
 1. **Jauge de fenêtre de contexte en temps réel (`Contexte`)**
    - Lit la transcription locale de la conversation active (`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`) en temps réel avec mise en cache incrémentale (`mtime` + `size`).
-   - Affiche le nombre exact de tokens utilisés par rapport à la fenêtre du modèle (`512K` pour Gemini 4 Neon, `1M` pour Gemini 4 Carbon / Argon / Hydrogen / Gemini 3.x / Claude 5.5, `200K` pour Claude 4.6, `128K` pour GPT-OSS).
+   - Affiche le nombre exact de tokens utilisés par rapport à la fenêtre de contexte effective dans AntiGravity (`512K` pour Gemini 4 / Gemini 3.x, `200K` pour Claude, `128K` pour GPT-OSS, avec ajustement automatique en cas de dépassement).
    - Affiche le **compteur de compressions** (avec réinitialisation instantanée sur `CHECKPOINT`), un bouton **`/compact` toujours visible et cliquable** (déclenche directement la commande `/compact` d’AntiGravity ou la copie si un brouillon est en cours), le **taux de succès du cache** (`cache 99%`), un **badge de modèle** optionnel (masqué par défaut), le **badge d’offre** (`Pro` / `Ultra` / `Free`, sans lire ni stocker votre e-mail) et l’indicateur de **sessions parallèles / sous-agents actifs** (`+N`).
    - Chaque élément des deux lignes peut être affiché ou masqué individuellement dans les paramètres.
 

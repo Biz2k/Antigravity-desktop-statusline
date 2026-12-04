@@ -2,7 +2,7 @@
 
 🌐 **🇬🇧 English** | [🇩🇪 Deutsch](README.de.md) | [🇫🇷 Français](README.fr.md) | [🇨🇳 中文](README.zh.md) | [🇷🇺 Русский](README.ru.md) | [🇺🇦 Українська](README.ua.md)
 
-[![Version](https://img.shields.io/badge/version-v1.5.2-2f7de1.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline/releases/tag/v1.5.2)
+[![Version](https://img.shields.io/badge/version-v1.5.3-2f7de1.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline/releases/tag/v1.5.3)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline)
 [![Target](https://img.shields.io/badge/Google%20AntiGravity-2.0%2B-orange.svg)](https://antigravity.google)
@@ -18,7 +18,7 @@
 
 1. **Live Context Window Meter (`Context`)**
    - Reads the active conversation's local transcript (`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`) in real time with `mtime` + `size` caching.
-   - Displays exact tokens used vs. model context window (`512K` for Gemini 4 Neon, `1M` for Gemini 4 Carbon / Argon / Hydrogen / Gemini 3.x / Claude 5.5, `200K` for Claude 4.6, `128K` for GPT-OSS).
+   - Displays exact tokens used vs. AntiGravity's effective model context window (`512K` for Gemini 4 / Gemini 3.x, `200K` for Claude, `128K` for GPT-OSS, with automatic step-up if exceeded).
    - Displays automatic **compaction counter** (with instant reset on `CHECKPOINT`), always-visible clickable **`/compact`** button (triggers AntiGravity's `/compact` slash command directly, or copies it if you have an unsent draft), live **prompt cache hit rate** (`cache 99%`), optional compact **model badge** (hidden by default), **plan tier badge** (`Pro` / `Ultra` / `Free`, no email read or stored), and active **parallel/subagent session indicator** (`+N`).
    - Every element in both rows can be individually shown or hidden in Settings.
 

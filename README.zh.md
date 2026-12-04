@@ -2,7 +2,7 @@
 
 🌐 [🇬🇧 English](README.md) | [🇩🇪 Deutsch](README.de.md) | [🇫🇷 Français](README.fr.md) | **🇨🇳 中文** | [🇷🇺 Русский](README.ru.md) | [🇺🇦 Українська](README.ua.md)
 
-[![Version](https://img.shields.io/badge/version-v1.5.2-2f7de1.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline/releases/tag/v1.5.2)
+[![Version](https://img.shields.io/badge/version-v1.5.3-2f7de1.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline/releases/tag/v1.5.3)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6.svg)](https://github.com/Biz2k/Antigravity-desktop-statusline)
 [![Target](https://img.shields.io/badge/Google%20AntiGravity-2.0%2B-orange.svg)](https://antigravity.google)
@@ -18,7 +18,7 @@
 
 1. **实时上下文窗口进度条（`上下文`）**
    - 通过增量解析与 `mtime` + `size` 缓存，实时读取当前会话的本地日志（`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`）。
-   - 精确显示已用令牌数与模型上下文窗口大小（Gemini 4 Neon 为 `512K`，Gemini 4 Carbon / Argon / Hydrogen / Gemini 3.x / Claude 5.5 为 `1M`，Claude 4.6 为 `200K`，GPT-OSS 为 `128K`）。
+   - 精确显示已用令牌数与 AntiGravity 中的实际模型上下文上限（Gemini 4 / Gemini 3.x 全系为 `512K`，Claude 为 `200K`，GPT-OSS 为 `128K`，超出时自动上调）。
    - 显示自动**压缩次数统计**（遇到 `CHECKPOINT` 事件时立即重置进度条）、常驻可点击的 **`/compact` 按钮**（直接触发 AntiGravity 的 `/compact` 斜杠命令；若输入框已有未发送草稿则安全复制到剪贴板）、**提示词缓存命中率**（`缓存 99%`）、可选的**模型徽章**（默认隐藏）、**套餐徽章**（`Pro` / `Ultra` / `Free`，绝不读取或存储邮箱）以及活跃的**并行/子代理会话数**（`+N`）。
    - 两行中的所有元素均可在设置中单独显示或隐藏。
 

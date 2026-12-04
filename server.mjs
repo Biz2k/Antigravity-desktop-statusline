@@ -72,14 +72,17 @@ const DEFAULT_CONFIG = {
   fiveHourBudgetTokens: 1_500_000,
   weeklyBudgetTokens: 15_000_000,
   thresholds: DEFAULT_THRESHOLDS,
+  modelWindowsVersion: 2,
   modelWindows: {
     'gemini-4-neon': 512_000,
-    'gemini-4-carbon': 1_000_000,
-    'gemini-4-argon': 1_000_000,
-    'gemini-4-hydrogen': 1_000_000,
-    'gemini-3': 1_000_000,
-    'claude-opus-5-5': 1_000_000,
-    'claude-sonnet-5-5': 1_000_000,
+    'gemini-4-carbon': 512_000,
+    'gemini-4-argon': 512_000,
+    'gemini-4-hydrogen': 512_000,
+    'gemini-pro-orchestrator': 512_000,
+    'gemini-3': 512_000,
+    'gemini-2.5': 512_000,
+    'claude-opus-5-5': 200_000,
+    'claude-sonnet-5-5': 200_000,
     'claude-opus-4-6': 200_000,
     'claude-sonnet-4-6': 200_000,
     'gpt-oss': 128_000,
@@ -160,16 +163,38 @@ function sanitizeThresholds(raw) {
   };
 }
 
+const LEGACY_V1_1M_KEYS = [
+  'gemini-4-carbon',
+  'gemini-4-argon',
+  'gemini-4-hydrogen',
+  'gemini-3',
+  'claude-opus-5-5',
+  'claude-sonnet-5-5',
+];
+
+function normalizeSavedModelWindows(saved) {
+  const raw = (saved && saved.modelWindows && typeof saved.modelWindows === 'object') ? { ...saved.modelWindows } : {};
+  if (!saved || saved.modelWindowsVersion !== 2) {
+    for (const k of LEGACY_V1_1M_KEYS) {
+      if (raw[k] === 1_000_000 && DEFAULT_CONFIG.modelWindows[k]) {
+        raw[k] = DEFAULT_CONFIG.modelWindows[k];
+      }
+    }
+  }
+  return {
+    ...DEFAULT_CONFIG.modelWindows,
+    ...raw,
+  };
+}
+
 function getConfig() {
   const saved = readJsonSafe(CONFIG_FILE, {});
   return {
     ...DEFAULT_CONFIG,
     ...saved,
+    modelWindowsVersion: 2,
     thresholds: sanitizeThresholds(saved.thresholds),
-    modelWindows: {
-      ...DEFAULT_CONFIG.modelWindows,
-      ...(saved.modelWindows || {}),
-    },
+    modelWindows: normalizeSavedModelWindows(saved),
   };
 }
 
@@ -206,22 +231,29 @@ function saveState(next) {
   return next;
 }
 
-function resolveModelWindowInfo(modelId, cfg) {
+function stepUpWindowIfExceeded(win, usedTokens) {
+  if (!usedTokens || usedTokens <= win * 1.02) return win;
+  if (usedTokens <= 512_000) return 512_000;
+  if (usedTokens <= 1_000_000) return 1_000_000;
+  return 2_000_000;
+}
+
+function resolveModelWindowInfo(modelId, cfg, usedTokens = 0) {
   if (!modelId || typeof modelId !== 'string') {
-    return { window: 1_000_000, estimated: true };
+    return { window: stepUpWindowIfExceeded(512_000, usedTokens), estimated: true };
   }
   const lower = modelId.toLowerCase();
   const windows = (cfg && cfg.modelWindows) || DEFAULT_CONFIG.modelWindows;
   for (const [prefix, size] of Object.entries(windows)) {
     if (lower.includes(prefix.toLowerCase())) {
-      return { window: size, estimated: false };
+      return { window: stepUpWindowIfExceeded(size, usedTokens), estimated: false };
     }
   }
-  return { window: 1_000_000, estimated: true };
+  return { window: stepUpWindowIfExceeded(512_000, usedTokens), estimated: true };
 }
 
-function resolveModelWindow(modelId, cfg) {
-  return resolveModelWindowInfo(modelId, cfg).window;
+function resolveModelWindow(modelId, cfg, usedTokens = 0) {
+  return resolveModelWindowInfo(modelId, cfg, usedTokens).window;
 }
 
 function formatModelLabel(modelId) {
@@ -604,8 +636,8 @@ function collectAllMetrics(requestedConvId) {
   let context = null;
   if (activeParsed && activeParsed.lastPlanner) {
     const lp = activeParsed.lastPlanner;
-    const { window: windowSize, estimated: windowEstimated } = resolveModelWindowInfo(lp.model, cfg);
     const usedTokens = lp.contextTotal;
+    const { window: windowSize, estimated: windowEstimated } = resolveModelWindowInfo(lp.model, cfg, usedTokens);
     const contextPercent = windowSize > 0 ? Math.min(100, Math.round((usedTokens / windowSize) * 100)) : 0;
     const promptDenom = lp.inputTokens + lp.cacheReadTokens;
     const cacheHit = promptDenom > 0 ? Math.round((lp.cacheReadTokens / promptDenom) * 100) : null;

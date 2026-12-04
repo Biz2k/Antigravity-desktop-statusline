@@ -79,14 +79,18 @@ test('sanitizeThresholds clamps bounds, rounds values, and enforces ordering inv
   });
 });
 
-test('resolveModelWindow matches known models case-insensitively and falls back to 1M', () => {
+test('resolveModelWindow matches AntiGravity 512K/200K/128K ceilings and steps up if exceeded', () => {
   assert.equal(resolveModelWindow('gemini-4-neon-medium', DEFAULT_CONFIG), 512_000);
-  assert.equal(resolveModelWindow('GEMINI-4-CARBON-HIGH', DEFAULT_CONFIG), 1_000_000);
+  assert.equal(resolveModelWindow('GEMINI-4-CARBON-HIGH', DEFAULT_CONFIG), 512_000);
+  assert.equal(resolveModelWindow('gemini-pro-orchestrator-argon', DEFAULT_CONFIG), 512_000);
   assert.equal(resolveModelWindow('claude-opus-4-6-xhigh', DEFAULT_CONFIG), 200_000);
+  assert.equal(resolveModelWindow('claude-opus-5-5-high', DEFAULT_CONFIG), 200_000);
   assert.equal(resolveModelWindow('gpt-oss-120b', DEFAULT_CONFIG), 128_000);
-  assert.equal(resolveModelWindow('unknown-future-model', DEFAULT_CONFIG), 1_000_000);
-  assert.equal(resolveModelWindow('', DEFAULT_CONFIG), 1_000_000);
-  assert.equal(resolveModelWindow(null, DEFAULT_CONFIG), 1_000_000);
+  assert.equal(resolveModelWindow('unknown-future-model', DEFAULT_CONFIG), 512_000);
+  assert.equal(resolveModelWindow('', DEFAULT_CONFIG), 512_000);
+  assert.equal(resolveModelWindow(null, DEFAULT_CONFIG), 512_000);
+  // Dynamic step-up if actual usage exceeds 512K
+  assert.equal(resolveModelWindow('gemini-4-carbon-medium', DEFAULT_CONFIG, 650_000), 1_000_000);
 
   const customCfg = { modelWindows: { 'my-custom': 64_000 } };
   assert.equal(resolveModelWindow('my-custom-v2', customCfg), 64_000);
@@ -271,12 +275,16 @@ test('resolveModelWindowInfo flags unknown or missing models as estimated', () =
     window: 512_000,
     estimated: false,
   });
+  assert.deepEqual(resolveModelWindowInfo('gemini-4-carbon-medium', DEFAULT_CONFIG), {
+    window: 512_000,
+    estimated: false,
+  });
   assert.deepEqual(resolveModelWindowInfo('unknown-next-gen-model', DEFAULT_CONFIG), {
-    window: 1_000_000,
+    window: 512_000,
     estimated: true,
   });
   assert.deepEqual(resolveModelWindowInfo(null, DEFAULT_CONFIG), {
-    window: 1_000_000,
+    window: 512_000,
     estimated: true,
   });
 });
