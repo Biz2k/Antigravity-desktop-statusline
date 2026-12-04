@@ -34,6 +34,7 @@ import {
   compareSemver,
   checkGitHubUpdate,
   applyGitHubUpdate,
+  restartAntigravityApp,
   createHttpServer,
 } from '../server.mjs';
 
@@ -900,4 +901,20 @@ test('startLoaderWatchers triggers debounced self-heal when localization_injecte
     watcher.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('restartAntigravityApp invokes spawn callback with resolved target and rejects missing target', () => {
+  assert.deepEqual(restartAntigravityApp({ targetPath: null }), {
+    ok: false,
+    error: 'AntiGravity executable not found',
+  });
+  let spawnedTarget = '';
+  const res = restartAntigravityApp({
+    targetPath: 'C:\\Fake\\Antigravity.exe',
+    spawnFn: (t) => {
+      spawnedTarget = t;
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(spawnedTarget, 'C:\\Fake\\Antigravity.exe');
 });

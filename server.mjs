@@ -5,7 +5,7 @@ import http from 'http';
 import https from 'https';
 import crypto from 'crypto';
 import readline from 'readline';
-import { execSync } from 'child_process';
+import { execSync, spawn } from 'child_process';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 
@@ -531,6 +531,47 @@ function parseTranscriptFile(filePath, convId) {
 
 let lastAggregateAt = 0;
 let cachedAggregate = null;
+let lastViewedConvId = '';
+let lastViewedConvFetchedAt = 0;
+let viewedConvFetchInFlight = null;
+
+async function refreshLastViewedConversation(daemonDir = DAEMON_DIR) {
+  if (viewedConvFetchInFlight) return viewedConvFetchInFlight;
+  const run = async () => {
+    try {
+      const hubs = findLiveDaemonHubs(daemonDir);
+      let bestId = '';
+      let bestTs = 0;
+      for (const hub of hubs) {
+        const resp = await callDaemonRpc(hub, 'GetAllCascadeTrajectories', {}, 2000);
+        const sums = resp && resp.trajectorySummaries;
+        if (!sums || typeof sums !== 'object') continue;
+        for (const [id, info] of Object.entries(sums)) {
+          if (!UUID_RE.test(id) || !info || typeof info !== 'object') continue;
+          const viewIso = info.annotations && info.annotations.lastUserViewTime;
+          if (!viewIso) continue;
+          const ts = Date.parse(viewIso);
+          if (Number.isFinite(ts) && ts > bestTs) {
+            bestTs = ts;
+            bestId = id;
+          }
+        }
+        if (bestId) break;
+      }
+      lastViewedConvFetchedAt = Date.now();
+      const changed = !!(bestId && bestId !== lastViewedConvId);
+      if (bestId) lastViewedConvId = bestId;
+      return { convId: lastViewedConvId, changed };
+    } catch {
+      lastViewedConvFetchedAt = Date.now();
+      return { convId: lastViewedConvId, changed: false };
+    }
+  };
+  viewedConvFetchInFlight = run().finally(() => {
+    viewedConvFetchInFlight = null;
+  });
+  return viewedConvFetchInFlight;
+}
 
 function collectAllMetrics(requestedConvId) {
   const now = Date.now();
@@ -559,6 +600,9 @@ function collectAllMetrics(requestedConvId) {
   let activeCandidate = null;
   if (requestedConvId && UUID_RE.test(requestedConvId)) {
     activeCandidate = candidates.find((c) => c.convId.toLowerCase() === requestedConvId.toLowerCase()) || null;
+  }
+  if (!activeCandidate && lastViewedConvId && UUID_RE.test(lastViewedConvId)) {
+    activeCandidate = candidates.find((c) => c.convId.toLowerCase() === lastViewedConvId.toLowerCase()) || null;
   }
   if (!activeCandidate && candidates.length > 0) {
     activeCandidate = candidates[0];
@@ -1504,6 +1548,88 @@ async function applyGitHubUpdate(opts = {}) {
   return updateApplyInFlight;
 }
 
+function resolveAntigravityExecutable(asarPathInput) {
+  const asarPath = asarPathInput !== undefined ? asarPathInput : asarPatcher.findAntigravityAsar();
+  if (!asarPath) return null;
+  if (process.platform === 'darwin') {
+    // .../Antigravity.app/Contents/Resources/app.asar -> .../Antigravity.app
+    const contentsDir = path.dirname(path.dirname(asarPath));
+    const appBundle = path.dirname(contentsDir);
+    return appBundle.endsWith('.app') ? appBundle : null;
+  }
+  const appRoot = path.dirname(path.dirname(asarPath));
+  if (process.platform === 'win32') {
+    const exe = path.join(appRoot, 'Antigravity.exe');
+    return fs.existsSync(exe) ? exe : null;
+  }
+  for (const name of ['antigravity', 'Antigravity', 'antigravity-ide']) {
+    const bin = path.join(appRoot, name);
+    if (fs.existsSync(bin)) return bin;
+  }
+  return null;
+}
+
+const RELAUNCH_HELPER_CODE = `
+const { execSync, spawn } = require('child_process');
+const target = process.argv[1];
+const plat = process.platform;
+setTimeout(() => {
+  try {
+    if (plat === 'win32') {
+      try { execSync('taskkill /IM Antigravity.exe', { stdio: 'ignore', windowsHide: true }); } catch {}
+      setTimeout(() => {
+        try { execSync('taskkill /F /IM Antigravity.exe /T', { stdio: 'ignore', windowsHide: true }); } catch {}
+        setTimeout(() => {
+          const c = spawn('cmd.exe', ['/d', '/s', '/c', 'start "" "' + target + '"'], { detached: true, stdio: 'ignore', windowsHide: true });
+          c.unref();
+          process.exit(0);
+        }, 500);
+      }, 900);
+    } else if (plat === 'darwin') {
+      try { execSync('killall Antigravity', { stdio: 'ignore' }); } catch {}
+      setTimeout(() => {
+        const c = spawn('open', ['-a', target], { detached: true, stdio: 'ignore' });
+        c.unref();
+        process.exit(0);
+      }, 900);
+    } else {
+      try { execSync('pkill -f "' + target + '"', { stdio: 'ignore' }); } catch {}
+      setTimeout(() => {
+        const c = spawn(target, [], { detached: true, stdio: 'ignore' });
+        c.unref();
+        process.exit(0);
+      }, 900);
+    }
+  } catch {
+    process.exit(1);
+  }
+}, 250);
+`;
+
+function restartAntigravityApp(opts = {}) {
+  const target = opts.targetPath !== undefined ? opts.targetPath : resolveAntigravityExecutable();
+  if (!target) {
+    return { ok: false, error: 'AntiGravity executable not found' };
+  }
+  if (typeof opts.spawnFn === 'function') {
+    opts.spawnFn(target);
+    return { ok: true, target };
+  }
+  try {
+    const child = spawn(process.execPath, ['-e', RELAUNCH_HELPER_CODE, target], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+    log(`Scheduled 1-click AntiGravity relaunch: ${target}`);
+    return { ok: true, target };
+  } catch (err) {
+    log(`restartAntigravityApp error: ${err.message}`);
+    return { ok: false, error: err.message };
+  }
+}
+
 function readRequestBody(req, maxBytes = 64 * 1024) {
   return new Promise((resolve, reject) => {
     let body = '';
@@ -1689,6 +1815,9 @@ function createHttpServer() {
     if (pathname === '/api/status') {
       try {
         const convId = urlObj.searchParams.get('conversationId') || '';
+        if (!convId && Date.now() - lastViewedConvFetchedAt > 2000) {
+          await refreshLastViewedConversation();
+        }
         const data = collectAllMetrics(convId);
         const w = getWidgetPayload();
         data.widgetHash = w ? w.hash : null;
@@ -1759,6 +1888,13 @@ function createHttpServer() {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, updated: false, error: err.message, update: getUpdateInfo() }));
       }
+      return;
+    }
+
+    if (pathname === '/api/restart-app' && req.method === 'POST') {
+      const result = restartAntigravityApp();
+      res.writeHead(result.ok ? 200 : 500, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(result));
       return;
     }
 
@@ -1841,8 +1977,19 @@ function startHttpServer(port = PORT, host = HOST) {
     const loaderInterval = setInterval(ensureLoaderAttached, 60_000);
     if (typeof loaderInterval.unref === 'function') loaderInterval.unref();
     const loaderWatchers = startLoaderWatchers();
+    const viewPollInterval = setInterval(() => {
+      refreshLastViewedConversation()
+        .then((r) => {
+          if (r && r.changed && typeof server.broadcastNow === 'function') {
+            server.broadcastNow();
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    if (typeof viewPollInterval.unref === 'function') viewPollInterval.unref();
     server.on('close', () => {
       clearInterval(loaderInterval);
+      clearInterval(viewPollInterval);
       loaderWatchers.close();
     });
     // Auto-sync official quotas directly from AntiGravity's local daemon (hub_*.json)
@@ -2049,6 +2196,8 @@ export {
   getUpdateInfo,
   checkGitHubUpdate,
   applyGitHubUpdate,
+  resolveAntigravityExecutable,
+  restartAntigravityApp,
   createHttpServer,
   startHttpServer,
   startMcpStdio,

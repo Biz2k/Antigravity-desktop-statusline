@@ -58,7 +58,8 @@
       updating: 'Updating…',
       checking: 'Checking…',
       upToDate: (v) => `Up to date (v${v})`,
-      updatedRestart: (v) => `Updated to v${v} · restart`,
+      updatedRestart: (v) => `⚡ Restart AntiGravity (v${v})`,
+      restarting: 'Restarting…',
       updateAvailTip: (v) => `Update available: v${v}`,
       resetThresholds: 'Reset thresholds',
       compactHintTip: 'Run /compact in chat to compress context',
@@ -120,7 +121,8 @@
       updating: 'Aktualisiere…',
       checking: 'Prüfe…',
       upToDate: (v) => `Aktuell (v${v})`,
-      updatedRestart: (v) => `v${v} installiert · Neustart`,
+      updatedRestart: (v) => `⚡ AntiGravity neu starten (v${v})`,
+      restarting: 'Starte neu…',
       updateAvailTip: (v) => `Update verfügbar: v${v}`,
       resetThresholds: 'Schwellen zurücksetzen',
       compactHintTip: '/compact im Chat senden, um den Kontext zu komprimieren',
@@ -182,7 +184,8 @@
       updating: 'Mise à jour…',
       checking: 'Vérification…',
       upToDate: (v) => `À jour (v${v})`,
-      updatedRestart: (v) => `v${v} installée · redémarrer`,
+      updatedRestart: (v) => `⚡ Redémarrer AntiGravity (v${v})`,
+      restarting: 'Redémarrage…',
       updateAvailTip: (v) => `Mise à jour disponible : v${v}`,
       resetThresholds: 'Réinitialiser les seuils',
       compactHintTip: 'Envoyer /compact dans le chat pour compresser le contexte',
@@ -244,7 +247,8 @@
       updating: '正在更新…',
       checking: '检查中…',
       upToDate: (v) => `已是最新 (v${v})`,
-      updatedRestart: (v) => `已更新至 v${v} · 请重启`,
+      updatedRestart: (v) => `⚡ 重启 AntiGravity (v${v})`,
+      restarting: '正在重启…',
       updateAvailTip: (v) => `发现新版本: v${v}`,
       resetThresholds: '重置阈值',
       compactHintTip: '点击向聊天发送 /compact 以压缩上下文',
@@ -306,7 +310,8 @@
       updating: 'Обновление…',
       checking: 'Проверка…',
       upToDate: (v) => `Актуальная версия (v${v})`,
-      updatedRestart: (v) => `Обновлено до v${v} · перезапуск`,
+      updatedRestart: (v) => `⚡ Перезапустить AntiGravity (v${v})`,
+      restarting: 'Перезапуск…',
       updateAvailTip: (v) => `Доступно обновление: v${v}`,
       resetThresholds: 'Сбросить пороги',
       compactHintTip: 'Отправить /compact в чат для сжатия контекста',
@@ -368,7 +373,8 @@
       updating: 'Оновлення…',
       checking: 'Перевірка…',
       upToDate: (v) => `Актуальна версія (v${v})`,
-      updatedRestart: (v) => `Оновлено до v${v} · перезапуск`,
+      updatedRestart: (v) => `⚡ Перезапустити AntiGravity (v${v})`,
+      restarting: 'Перезапуск…',
       updateAvailTip: (v) => `Доступне оновлення: v${v}`,
       resetThresholds: 'Скинути пороги',
       compactHintTip: 'Надіслати /compact у чат для стиснення контексту',
@@ -1028,6 +1034,35 @@
     return `${h}${s.unitH}`;
   }
 
+  function readConvIdFromReactFiber(el) {
+    if (!el || typeof el !== 'object') return '';
+    try {
+      const keys = Object.keys(el);
+      let fiberKey = '';
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')) {
+          fiberKey = k;
+          break;
+        }
+      }
+      if (!fiberKey) return '';
+      let node = el[fiberKey];
+      for (let depth = 0; depth < 35 && node; depth++) {
+        const props = node.memoizedProps || node.pendingProps;
+        if (props && typeof props === 'object') {
+          const cid = props.conversationId || props.cascadeId || props.rootConversationId;
+          if (typeof cid === 'string' && UUID_RE.test(cid)) {
+            const m = cid.match(UUID_RE);
+            if (m) return m[0];
+          }
+        }
+        node = node.return;
+      }
+    } catch {}
+    return '';
+  }
+
   function detectConversationId() {
     try {
       const href = window.location.href || '';
@@ -1044,6 +1079,17 @@
         const val = el.getAttribute('data-conversation-id') || el.getAttribute('data-session-id') || '';
         const m = val.match(UUID_RE);
         if (m) return m[0];
+      }
+      // AntiGravity 2.0 React UI: extract active conversationId directly from composer React Fiber tree
+      const probes = [
+        document.querySelector('[data-testid="context-usage-indicator"]'),
+        document.querySelector('[data-testid="side-question-toolbar-button"]'),
+        cachedComposer && cachedComposer.isConnected ? cachedComposer : null,
+        findEditorInComposer(getComposerContainer()),
+      ];
+      for (let i = 0; i < probes.length; i++) {
+        const hit = readConvIdFromReactFiber(probes[i]);
+        if (hit) return hit;
       }
     } catch {}
     return '';
@@ -1461,6 +1507,16 @@
         e.stopPropagation();
         if (updateBtn.disabled) return;
         updateBtn.disabled = true;
+        if (upd && upd.needsRestart) {
+          updateBtn.textContent = s.restarting;
+          try {
+            await fetch(`${API_BASE}/api/restart-app`, { method: 'POST' });
+          } catch {}
+          setTimeout(() => {
+            if (updateBtn && updateBtn.isConnected) updateBtn.disabled = false;
+          }, 4000);
+          return;
+        }
         const shouldApply = !!(upd && upd.updateAvailable);
         updateBtn.textContent = shouldApply ? s.updating : s.checking;
         try {
@@ -2161,7 +2217,23 @@
     } catch {}
   }
 
+  let convCheckTimer = null;
+
+  function scheduleConvSwitchCheck() {
+    if (convCheckTimer || disposed || document.hidden) return;
+    convCheckTimer = setTimeout(() => {
+      convCheckTimer = null;
+      if (disposed || document.hidden) return;
+      const curConvId = detectConversationId();
+      if (curConvId !== sseConvId) {
+        connectEventStream();
+        fetchStatusAndRender(false);
+      }
+    }, 120);
+  }
+
   function onDocClick(e) {
+    scheduleConvSwitchCheck();
     if (!popoverOpen) return;
     const root = document.getElementById(ROOT_ID);
     const card = root && root.shadowRoot && root.shadowRoot.querySelector('.agy-sl-card');
@@ -2243,12 +2315,13 @@
     if (sseConnected) {
       if (curConvId !== sseConvId) {
         connectEventStream();
+        fetchStatusAndRender(false);
       }
       return;
     }
     fetchStatusAndRender();
     connectEventStream();
-  }, 3000);
+  }, 2000);
   mountTimer = setInterval(() => {
     if (document.hidden || !lastData) return;
     const existing = document.getElementById(ROOT_ID);
@@ -2287,6 +2360,7 @@
     if (mountTimer) clearInterval(mountTimer);
     if (settingsScanTimer) clearInterval(settingsScanTimer);
     if (remountTimer) clearTimeout(remountTimer);
+    if (convCheckTimer) clearTimeout(convCheckTimer);
     if (domObserver) {
       try { domObserver.disconnect(); } catch {}
     }
