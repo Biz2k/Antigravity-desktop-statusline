@@ -34,6 +34,8 @@ import {
   compareSemver,
   checkGitHubUpdate,
   applyGitHubUpdate,
+  parseWatchPidArg,
+  performHotHandoff,
   restartAntigravityApp,
   createHttpServer,
 } from '../server.mjs';
@@ -864,10 +866,12 @@ test('checkGitHubUpdate and applyGitHubUpdate verify and atomically install rele
       targetDir: tmpDir,
       files: ['package.json', 'widget.js'],
       skipHeal: true,
+      skipHandoff: true,
     });
     assert.equal(applied.ok, true);
     assert.equal(applied.updated, true);
-    assert.equal(applied.update.needsRestart, true);
+    assert.equal(applied.update.needsRestart, false);
+    assert.equal(applied.update.currentVersion, '9.9.9');
     assert.equal(JSON.parse(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8')).version, '9.9.9');
     assert.equal(fs.readFileSync(path.join(tmpDir, 'widget.js'), 'utf8'), mockFiles['widget.js']);
     // User config preserved untouched
@@ -917,4 +921,30 @@ test('restartAntigravityApp invokes spawn callback with resolved target and reje
   });
   assert.equal(res.ok, true);
   assert.equal(spawnedTarget, 'C:\\Fake\\Antigravity.exe');
+});
+
+test('parseWatchPidArg and performHotHandoff close old HTTP server before spawning successor with watch-pid', async () => {
+  assert.equal(parseWatchPidArg(['node', 'server.mjs', '--watch-pid=4242']), 4242);
+  assert.equal(parseWatchPidArg(['node', 'server.mjs']), 0);
+
+  const httpMod = await import('node:http');
+  const dummyServer = httpMod.default.createServer((_req, res) => res.end('ok'));
+  await new Promise((r) => dummyServer.listen(0, '127.0.0.1', r));
+  assert.equal(dummyServer.listening, true);
+
+  let spawnedArgs = null;
+  await new Promise((resolve) => {
+    performHotHandoff({
+      scriptPath: 'D:\\fake\\server.mjs',
+      ownerPid: 7777,
+      httpServer: dummyServer,
+      spawnFn: (_exec, args) => {
+        spawnedArgs = args;
+        resolve();
+      },
+    });
+  });
+
+  assert.equal(dummyServer.listening, false);
+  assert.deepEqual(spawnedArgs, ['D:\\fake\\server.mjs', '--standalone', '--hot-handoff', '--watch-pid=7777']);
 });

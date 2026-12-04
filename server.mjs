@@ -1385,6 +1385,83 @@ const updateState = {
 
 let updateCheckInFlight = null;
 let updateApplyInFlight = null;
+let activeHttpServer = null;
+let handedOffHttp = false;
+
+function parseWatchPidArg(argv = process.argv) {
+  for (const arg of argv) {
+    const m = String(arg || '').match(/^--watch-pid=(\d+)$/);
+    if (m) {
+      const pid = Number(m[1]);
+      if (Number.isInteger(pid) && pid > 0) return pid;
+    }
+  }
+  return 0;
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return !!(err && err.code === 'EPERM');
+  }
+}
+
+function performHotHandoff(opts = {}) {
+  const scriptPath = opts.scriptPath || __filename;
+  const existingWatchPid = parseWatchPidArg();
+  const ownerPid = opts.ownerPid !== undefined
+    ? opts.ownerPid
+    : (existingWatchPid || (Number.isInteger(process.ppid) && process.ppid > 0 ? process.ppid : 0));
+  const isAlreadyHandoffProcess = process.argv.includes('--hot-handoff');
+
+  const args = [scriptPath, '--standalone', '--hot-handoff'];
+  if (ownerPid > 0) args.push(`--watch-pid=${ownerPid}`);
+
+  const spawnSuccessor = () => {
+    if (typeof opts.spawnFn === 'function') {
+      opts.spawnFn(process.execPath, args);
+      return;
+    }
+    try {
+      const child = spawn(process.execPath, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+      log(`Hot-swapped HTTP server to updated ${scriptPath} (watch-pid=${ownerPid || 'none'})`);
+      if (isAlreadyHandoffProcess) {
+        setTimeout(() => process.exit(0), 100).unref();
+      }
+    } catch (err) {
+      log(`performHotHandoff spawn error: ${err.message}`);
+    }
+  };
+
+  handedOffHttp = true;
+  const srv = opts.httpServer !== undefined ? opts.httpServer : activeHttpServer;
+  if (srv) {
+    if (srv === activeHttpServer) activeHttpServer = null;
+    let spawned = false;
+    const done = () => {
+      if (spawned) return;
+      spawned = true;
+      spawnSuccessor();
+    };
+    try {
+      if (typeof srv.closeAllConnections === 'function') srv.closeAllConnections();
+      srv.close(done);
+    } catch {
+      done();
+    }
+    setTimeout(done, 250).unref();
+  } else {
+    spawnSuccessor();
+  }
+}
 
 function getUpdateInfo() {
   return { ...updateState };
@@ -1528,11 +1605,19 @@ async function applyGitHubUpdate(opts = {}) {
       }
 
       updateState.updateAvailable = false;
-      updateState.needsRestart = true;
-      updateState.status = 'updated';
+      updateState.needsRestart = false;
+      updateState.currentVersion = updateState.latestVersion || updateState.currentVersion;
+      updateState.status = 'idle';
       updateState.error = null;
       log(`Updated statusline files to ${tag} in ${targetDir}`);
-      return { ok: true, updated: true, update: getUpdateInfo() };
+
+      if (!opts.skipHandoff) {
+        setTimeout(() => {
+          performHotHandoff({ scriptPath: path.join(targetDir, 'server.mjs') });
+        }, 80).unref();
+      }
+
+      return { ok: true, updated: true, hotSwapped: !opts.skipHandoff, update: getUpdateInfo() };
     } catch (err) {
       updateState.status = 'error';
       updateState.error = err.message;
@@ -1960,67 +2045,86 @@ function createHttpServer() {
   return server;
 }
 
-function startHttpServer(port = PORT, host = HOST) {
-  const server = createHttpServer();
+function startHttpServer(port = PORT, host = HOST, opts = {}) {
+  const isHandoff = opts.isHandoff !== undefined ? !!opts.isHandoff : process.argv.includes('--hot-handoff');
+  let bindRetries = 0;
 
-  server.on('error', (err) => {
-    if (err && err.code === 'EADDRINUSE') {
-      log(`HTTP port ${port} already bound by primary instance; running MCP stdio only.`);
-    } else {
-      log(`HTTP server error: ${err.message}`);
-    }
-  });
+  const tryListen = () => {
+    const server = createHttpServer();
 
-  server.listen(port, host, () => {
-    log(`Statusline HTTP server listening on http://${host}:${port}`);
-    ensureLoaderAttached();
-    const loaderInterval = setInterval(ensureLoaderAttached, 60_000);
-    if (typeof loaderInterval.unref === 'function') loaderInterval.unref();
-    const loaderWatchers = startLoaderWatchers();
-    const viewPollInterval = setInterval(() => {
-      refreshLastViewedConversation()
-        .then((r) => {
-          if (r && r.changed && typeof server.broadcastNow === 'function') {
-            server.broadcastNow();
-          }
-        })
-        .catch(() => {});
-    }, 2500);
-    if (typeof viewPollInterval.unref === 'function') viewPollInterval.unref();
-    server.on('close', () => {
-      clearInterval(loaderInterval);
-      clearInterval(viewPollInterval);
-      loaderWatchers.close();
-    });
-    // Auto-sync official quotas directly from AntiGravity's local daemon (hub_*.json)
-    const runDaemonSync = (force) => {
-      syncQuotasFromLocalDaemon({ force })
-        .then((r) => {
-          if (r && r.ok && typeof server.broadcastNow === 'function') server.broadcastNow();
-        })
-        .catch(() => {});
-    };
-    setTimeout(() => runDaemonSync(true), 1500).unref();
-    setInterval(() => runDaemonSync(false), 90_000).unref();
-
-    // Background GitHub release check + optional auto-update (every 6h)
-    const runUpdateCycle = async () => {
-      try {
-        const res = await checkGitHubUpdate();
-        if (res && res.ok && res.update && res.update.updateAvailable) {
-          if (typeof server.broadcastNow === 'function') server.broadcastNow();
-          if (getConfig().autoUpdate !== false) {
-            await applyGitHubUpdate();
-            if (typeof server.broadcastNow === 'function') server.broadcastNow();
-          }
+    server.on('error', (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        if (isHandoff && bindRetries < 20) {
+          bindRetries++;
+          setTimeout(tryListen, 120).unref();
+          return;
         }
-      } catch {}
-    };
-    setTimeout(runUpdateCycle, 15_000).unref();
-    setInterval(runUpdateCycle, 6 * 3600_000).unref();
-  });
+        log(`HTTP port ${port} already bound by primary instance; running MCP stdio only.`);
+      } else {
+        log(`HTTP server error: ${err.message}`);
+      }
+    });
 
-  return server;
+    server.listen(port, host, () => {
+      activeHttpServer = server;
+      handedOffHttp = false;
+      log(`Statusline HTTP server (v${APP_VERSION}) listening on http://${host}:${port}`);
+      ensureLoaderAttached();
+      const loaderInterval = setInterval(ensureLoaderAttached, 60_000);
+      if (typeof loaderInterval.unref === 'function') loaderInterval.unref();
+      const loaderWatchers = startLoaderWatchers();
+      const viewPollInterval = setInterval(() => {
+        refreshLastViewedConversation()
+          .then((r) => {
+            if (r && r.changed && typeof server.broadcastNow === 'function') {
+              server.broadcastNow();
+            }
+          })
+          .catch(() => {});
+      }, 2500);
+      if (typeof viewPollInterval.unref === 'function') viewPollInterval.unref();
+      const daemonSyncTimer = setInterval(() => runDaemonSync(false), 90_000);
+      if (typeof daemonSyncTimer.unref === 'function') daemonSyncTimer.unref();
+      const updateCycleTimer = setInterval(runUpdateCycle, 6 * 3600_000);
+      if (typeof updateCycleTimer.unref === 'function') updateCycleTimer.unref();
+
+      server.on('close', () => {
+        clearInterval(loaderInterval);
+        clearInterval(viewPollInterval);
+        clearInterval(daemonSyncTimer);
+        clearInterval(updateCycleTimer);
+        loaderWatchers.close();
+      });
+
+      // Auto-sync official quotas directly from AntiGravity's local daemon (hub_*.json)
+      function runDaemonSync(force) {
+        syncQuotasFromLocalDaemon({ force })
+          .then((r) => {
+            if (r && r.ok && typeof server.broadcastNow === 'function') server.broadcastNow();
+          })
+          .catch(() => {});
+      }
+      setTimeout(() => runDaemonSync(true), isHandoff ? 300 : 1500).unref();
+
+      // Background GitHub release check + optional hot auto-update (every 6h)
+      async function runUpdateCycle() {
+        try {
+          const res = await checkGitHubUpdate();
+          if (res && res.ok && res.update && res.update.updateAvailable) {
+            if (typeof server.broadcastNow === 'function') server.broadcastNow();
+            if (getConfig().autoUpdate !== false) {
+              await applyGitHubUpdate();
+            }
+          }
+        } catch {}
+      }
+      setTimeout(runUpdateCycle, 15_000).unref();
+    });
+
+    return server;
+  };
+
+  return tryListen();
 }
 
 // Lightweight zero-dependency MCP Stdio JSON-RPC 2.0 server
@@ -2111,6 +2215,19 @@ function startMcpStdio() {
       const toolName = params && params.name;
       if (toolName === 'get_statusline_metrics') {
         const convId = (params.arguments && params.arguments.conversationId) || '';
+        if (handedOffHttp) {
+          const qs = convId ? `?conversationId=${encodeURIComponent(convId)}` : '';
+          fetchUrlText(`http://${HOST}:${PORT}/api/status${qs}`, 2500)
+            .then((raw) => {
+              const parsed = JSON.parse(raw);
+              send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(parsed, null, 2) }] } });
+            })
+            .catch(() => {
+              const metrics = collectAllMetrics(convId);
+              send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(metrics, null, 2) }] } });
+            });
+          return;
+        }
         const metrics = collectAllMetrics(convId);
         send({
           jsonrpc: '2.0',
@@ -2123,6 +2240,18 @@ function startMcpStdio() {
       }
       if (toolName === 'get_usage_summary') {
         const days = (params.arguments && params.arguments.days) || 7;
+        if (handedOffHttp) {
+          fetchUrlText(`http://${HOST}:${PORT}/api/usage-summary?days=${encodeURIComponent(days)}`, 2500)
+            .then((raw) => {
+              const parsed = JSON.parse(raw);
+              send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(parsed, null, 2) }] } });
+            })
+            .catch(() => {
+              const summary = collectUsageSummary(days);
+              send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(summary, null, 2) }] } });
+            });
+          return;
+        }
         const summary = collectUsageSummary(days);
         send({
           jsonrpc: '2.0',
@@ -2196,6 +2325,8 @@ export {
   getUpdateInfo,
   checkGitHubUpdate,
   applyGitHubUpdate,
+  parseWatchPidArg,
+  performHotHandoff,
   resolveAntigravityExecutable,
   restartAntigravityApp,
   createHttpServer,
@@ -2205,7 +2336,20 @@ export {
 
 if (isMainModule()) {
   const isStandalone = process.argv.includes('--standalone');
+  const watchPid = parseWatchPidArg();
   startHttpServer();
+  if (watchPid > 0) {
+    const pidTimer = setInterval(() => {
+      if (!isProcessAlive(watchPid)) {
+        clearInterval(pidTimer);
+        if (activeHttpServer) {
+          try { activeHttpServer.close(); } catch {}
+        }
+        process.exit(0);
+      }
+    }, 4000);
+    if (typeof pidTimer.unref === 'function') pidTimer.unref();
+  }
   if (!isStandalone) {
     startMcpStdio();
   }

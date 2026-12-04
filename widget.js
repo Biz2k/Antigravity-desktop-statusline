@@ -915,12 +915,17 @@
     }
   `;
 
+  const reopenPopoverOnBoot = !!window.__ag_statusline_reopen_popover;
+  window.__ag_statusline_reopen_popover = false;
+
   if (typeof window.__ag_statusline_dispose === 'function') {
     try { window.__ag_statusline_dispose(); } catch {}
   }
 
   let disposed = false;
   let lastData = null;
+  let initialWidgetHash = '';
+  let selfReloading = false;
   let pollTimer = null;
   let mountTimer = null;
   let settingsScanTimer = null;
@@ -934,7 +939,8 @@
   let renderedLayoutKey = '';
   let lastMetaHtml = '';
   let lastLayoutMetricsKey = '';
-  let popoverOpen = false;
+  let popoverOpen = reopenPopoverOnBoot;
+  window.__ag_statusline_popover_open = popoverOpen;
   let lastQuotaFingerprint = '';
   let eventSource = null;
   let sseConnected = false;
@@ -1517,19 +1523,31 @@
           }, 4000);
           return;
         }
+        let appliedUpdate = false;
         const shouldApply = !!(upd && upd.updateAvailable);
         updateBtn.textContent = shouldApply ? s.updating : s.checking;
         try {
           const endpoint = shouldApply ? '/api/update-apply' : '/api/update-check';
           const resp = await fetch(`${API_BASE}${endpoint}`, { method: 'POST' });
-          if (resp.ok && !shouldApply) {
+          if (resp.ok) {
             const body = await resp.json();
-            if (body && body.update && body.update.updateAvailable) {
+            if (shouldApply && body && body.updated) {
+              appliedUpdate = true;
+            } else if (!shouldApply && body && body.update && body.update.updateAvailable) {
               updateBtn.textContent = s.updating;
-              await fetch(`${API_BASE}/api/update-apply`, { method: 'POST' });
+              const appResp = await fetch(`${API_BASE}/api/update-apply`, { method: 'POST' });
+              if (appResp.ok) {
+                const appBody = await appResp.json();
+                appliedUpdate = !!(appBody && appBody.updated);
+              }
             }
           }
         } catch {}
+        if (appliedUpdate) {
+          // Wait for backend HTTP hot-handoff (~250ms) and hot-swap widget.js in place without restarting AntiGravity!
+          await reloadWidgetBundleNow(true);
+          return;
+        }
         await fetchStatusAndRender(true);
       };
     }
@@ -2204,6 +2222,56 @@
     } catch {}
   }
 
+  async function reloadWidgetBundleNow(keepPopoverOpen = false) {
+    if (selfReloading || disposed) return;
+    selfReloading = true;
+    try {
+      // Wait for hot-swapped HTTP server to come back online on 127.0.0.1:39229
+      await new Promise((r) => setTimeout(r, 320));
+      let ready = false;
+      for (let i = 0; i < 16; i++) {
+        try {
+          const h = await fetch(`${API_BASE}/health?cb=${Date.now()}`, { cache: 'no-store' });
+          if (h.ok) {
+            ready = true;
+            break;
+          }
+        } catch {}
+        await new Promise((r) => setTimeout(r, 180));
+      }
+      if (!ready) {
+        selfReloading = false;
+        await fetchStatusAndRender(keepPopoverOpen);
+        return;
+      }
+      const wResp = await fetch(`${API_BASE}/widget.js?cb=${Date.now()}`, { cache: 'no-store' });
+      if (wResp.ok) {
+        const code = await wResp.text();
+        if (code && code.length > 200) {
+          window.__ag_statusline_reopen_popover = !!keepPopoverOpen;
+          (0, eval)(code);
+          return;
+        }
+      }
+    } catch {}
+    selfReloading = false;
+    await fetchStatusAndRender(keepPopoverOpen);
+  }
+
+  function trackAndMaybeHotReloadWidget(data) {
+    const hash = data && data.widgetHash;
+    if (!hash) return false;
+    if (!initialWidgetHash) {
+      initialWidgetHash = hash;
+      return false;
+    }
+    if (hash !== initialWidgetHash && !popoverOpen && !selfReloading) {
+      reloadWidgetBundleNow(false);
+      return true;
+    }
+    return false;
+  }
+
   async function fetchStatusAndRender(rebuildPopover = false) {
     if (disposed) return;
     try {
@@ -2213,6 +2281,7 @@
       if (!resp.ok) return;
       const data = await resp.json();
       lastData = data;
+      if (trackAndMaybeHotReloadWidget(data)) return;
       render(data, rebuildPopover);
     } catch {}
   }
@@ -2272,6 +2341,7 @@
         try {
           const data = JSON.parse(ev.data);
           lastData = data;
+          if (trackAndMaybeHotReloadWidget(data)) return;
           render(data, false);
         } catch {}
       });
